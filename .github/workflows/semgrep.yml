@@ -1,0 +1,49 @@
+name: Semgrep (main)
+
+# Nightly full Semgrep scan of main, reported to semgrep.dev. Evidence, not a gate: findings alone do not fail it, but a scan that
+# did not complete does. Mark a false positive inline: a comment with the reason, then `nosemgrep: <rule-id>`.
+# Never add a pull_request trigger: the job holds a token.
+on:
+  schedule:
+    - cron: "30 18 * * *"   # 04:30-05:30 in Sydney
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semgrep
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: semgrep ci (main)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Scan and report to semgrep.dev
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+          SEMGREP_IMAGE: semgrep/semgrep:1.184.0
+          SEMGREP_REPO_NAME: ${{ github.repository }}
+          SEMGREP_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          SEMGREP_BRANCH: ${{ github.ref_name }}
+          SEMGREP_COMMIT: ${{ github.sha }}
+          SEMGREP_JOB_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          : "${SEMGREP_APP_TOKEN:?not set: no scan can be reported to semgrep.dev}"
+          status=0
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --tmpfs /tmp:exec,mode=1777 -v "$PWD:/src:ro" -w /src \
+            -e SEMGREP_APP_TOKEN -e SEMGREP_REPO_NAME -e SEMGREP_REPO_URL -e SEMGREP_BRANCH -e SEMGREP_COMMIT -e SEMGREP_JOB_URL \
+            "$SEMGREP_IMAGE" semgrep ci --disable-version-check --no-suppress-errors --code || status=$?
+          # 1 = the scan completed and has findings that a semgrep.dev policy marks as blocking.
+          if [ "$status" = 1 ]; then
+            echo "::warning title=Semgrep::The scan has blocking findings: triage them on semgrep.dev."
+            exit 0
+          fi
+          exit "$status"
